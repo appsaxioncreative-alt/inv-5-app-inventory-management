@@ -68,6 +68,12 @@ class ProductionDetailScreen extends ConsumerWidget {
     final gas = p.inputs.where((i) => i.isGas).toList();
     final onHero = scheme.onPrimaryContainer;
 
+    // Older records may have only one of the two figures.
+    final output = [
+      if (p.outputKgMilli > 0) '${Quantity.format(p.outputKgMilli)} kg',
+      if (p.outputPcsMilli > 0) '${Quantity.format(p.outputPcsMilli)} pcs',
+    ];
+
     return Scaffold(
       appBar: AppBar(title: Text(p.number.isEmpty ? 'Production' : p.number)),
       body: ListView(
@@ -102,7 +108,9 @@ class ProductionDetailScreen extends ConsumerWidget {
                     style: TextStyle(color: onHero)),
                 const SizedBox(height: 20),
                 Text(
-                  '${Quantity.format(p.outputQtyMilli)} ${p.outputUnit}',
+                  output.isEmpty
+                      ? '${Quantity.format(p.outputQtyMilli)} ${p.outputUnit}'
+                      : output.join('  |  '),
                   style: theme.textTheme.displaySmall
                       ?.copyWith(color: onHero, fontWeight: FontWeight.w800),
                 ),
@@ -110,6 +118,28 @@ class ProductionDetailScreen extends ConsumerWidget {
                     style: theme.textTheme.titleMedium?.copyWith(color: onHero)),
               ],
             ),
+          ),
+          const SizedBox(height: 16),
+
+          // Waste
+          _Panel(
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.delete_outline, color: scheme.error),
+                  const SizedBox(width: 10),
+                  Text('Waste', style: theme.textTheme.titleMedium),
+                  const Spacer(),
+                  Text(
+                    p.wasteQtyMilli > 0
+                        ? '${Quantity.format(p.wasteQtyMilli)} ${p.wasteUnit}'
+                        : 'None',
+                    style: theme.textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w800),
+                  ),
+                ],
+              ),
+            ],
           ),
           const SizedBox(height: 16),
 

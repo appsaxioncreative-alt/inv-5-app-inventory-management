@@ -24,6 +24,7 @@ class Routes {
   static const recipeForm = '/recipes/form';
   static const purchases = '/purchases';
   static const workers = '/workers';
+  static const customers = '/customers';
   static const purchaseNew = '/purchases/new';
   static const purchaseDetail = '/purchases/:id';
   static const productionNew = '/production/new';

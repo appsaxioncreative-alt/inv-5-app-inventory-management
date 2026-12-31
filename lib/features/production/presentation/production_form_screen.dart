@@ -49,7 +49,10 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
   _Row? _oil;
   _Row? _gas;
   List<ProductionStaff> _staff = [];
-  final _output = TextEditingController();
+  final _outputKg = TextEditingController();
+  final _outputPcs = TextEditingController();
+  final _waste = TextEditingController();
+  String _wasteUnit = 'kg';
   final _notes = TextEditingController();
   DateTime _date = DateTime.now();
   bool _busy = false;
@@ -71,7 +74,9 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
     for (final r in [..._allRows, ..._retired]) {
       r.qty.dispose();
     }
-    _output.dispose();
+    _outputKg.dispose();
+    _outputPcs.dispose();
+    _waste.dispose();
     _notes.dispose();
     super.dispose();
   }
@@ -80,6 +85,7 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
     _retired.addAll(_rows);
     setState(() {
       _recipe = r;
+      _wasteUnit = r.outputUnit == 'pcs' ? 'pcs' : 'kg';
       _rows = [
         for (final i in r.ingredients)
           if (i.itemId != _oil?.itemId && i.itemId != _gas?.itemId)
@@ -198,7 +204,11 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
     if (bid == null || user == null || recipe == null) return;
 
     final plan = _plan(all);
-    final outQty = Quantity.parseToMilli(_output.text);
+    final outKg = Quantity.parseToMilli(_outputKg.text);
+    final outPcs = Quantity.parseToMilli(_outputPcs.text);
+    final wasteQty = _waste.text.trim().isEmpty
+        ? 0
+        : Quantity.parseToMilli(_waste.text);
 
     setState(() {
       _busy = true;
@@ -209,8 +219,12 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
       if (plan.errors.isNotEmpty) {
         throw const PostingException('Fix the items marked in red.');
       }
-      if (outQty == null || outQty <= 0) {
-        throw PostingException('Enter how much ${recipe.outputItemName} was produced.');
+      if (outKg == null || outKg <= 0 || outPcs == null || outPcs <= 0) {
+        throw PostingException(
+            'Enter ${recipe.outputItemName} made in both kg and pieces.');
+      }
+      if (wasteQty == null) {
+        throw const PostingException('Enter a valid waste quantity.');
       }
       await ref.read(productionRepositoryProvider).post(
         bid,
@@ -222,7 +236,12 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
           outputItemId: recipe.outputItemId,
           outputItemName: recipe.outputItemName,
           outputUnit: recipe.outputUnit,
-          outputQtyMilli: outQty,
+          // Stock is counted in the product's own unit.
+          outputQtyMilli: recipe.outputUnit == 'pcs' ? outPcs : outKg,
+          outputKgMilli: outKg,
+          outputPcsMilli: outPcs,
+          wasteQtyMilli: wasteQty,
+          wasteUnit: _wasteUnit,
           staff: _staff,
           notes: _notes.text.trim(),
         ),
@@ -263,7 +282,9 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
       wages: wages,
     );
     final total = parts.fold(0, (s, c) => s + c.paise);
-    final outQty = Quantity.parseToMilli(_output.text) ?? 0;
+    final outQty = Quantity.parseToMilli(
+        _recipe?.outputUnit == 'pcs' ? _outputPcs.text : _outputKg.text) ??
+        0;
 
     return Scaffold(
       appBar: AppBar(title: const Text('New production')),
@@ -372,16 +393,38 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
                 color: parts[0].color,
                 title: 'Produced',
                 children: [
-                  TextField(
-                    controller: _output,
-                    onChanged: (_) => setState(() {}),
-                    keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                    style: theme.textTheme.headlineSmall,
-                    decoration: InputDecoration(
-                      labelText: '${_recipe!.outputItemName} made',
-                      suffixText: _recipe!.outputUnit,
-                    ),
+                  Text('${_recipe!.outputItemName} made'),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _outputKg,
+                          onChanged: (_) => setState(() {}),
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration: const InputDecoration(
+                              labelText: 'Weight', suffixText: 'kg'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _outputPcs,
+                          onChanged: (_) => setState(() {}),
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                              labelText: 'Pieces', suffixText: 'pcs'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _qtyWithUnit(
+                    _waste,
+                    'Waste (optional)',
+                    _wasteUnit,
+                        (u) => setState(() => _wasteUnit = u),
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -492,6 +535,33 @@ class _ProductionFormScreenState extends ConsumerState<ProductionFormScreen> {
           ...children,
         ],
       ),
+    );
+  }
+
+  Widget _qtyWithUnit(TextEditingController controller, String label,
+      String unit, void Function(String) onUnit) {
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: controller,
+            onChanged: (_) => setState(() {}),
+            keyboardType:
+            TextInputType.numberWithOptions(decimal: unit == 'kg'),
+            decoration: InputDecoration(labelText: label, suffixText: unit),
+          ),
+        ),
+        const SizedBox(width: 12),
+        SegmentedButton<String>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: 'kg', label: Text('kg')),
+            ButtonSegment(value: 'pcs', label: Text('pcs')),
+          ],
+          selected: {unit},
+          onSelectionChanged: (s) => onUnit(s.first),
+        ),
+      ],
     );
   }
 

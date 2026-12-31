@@ -192,6 +192,11 @@ class MoreScreen extends ConsumerWidget {
             title: 'Purchases',
             subtitle: 'Supplier bills',
             route: Routes.purchases,
+            ),(
+            icon: Icons.group,
+            title: 'Customers',
+            subtitle: 'Manage Customers',
+            route: Routes.customers,
             ),
             (
             icon: Icons.local_shipping_outlined,

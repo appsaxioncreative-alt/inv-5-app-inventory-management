@@ -34,8 +34,19 @@ class ProductionRepository {
     if (p.inputs.isEmpty) {
       throw const PostingException('Enter the quantity used for at least one item.');
     }
-    if (p.outputQtyMilli <= 0) {
-      throw const PostingException('Enter how much was produced.');
+    if (p.outputKgMilli <= 0 || p.outputPcsMilli <= 0) {
+      throw const PostingException('Enter the output in both kg and pieces.');
+    }
+    if (!productionUnits.contains(p.outputUnit) ||
+        !productionUnits.contains(p.wasteUnit)) {
+      throw const PostingException('The product and waste units must be kg or pcs.');
+    }
+    if (p.wasteQtyMilli < 0) {
+      throw const PostingException('Waste cannot be negative.');
+    }
+    if (p.outputPcsMilli % 1000 != 0 ||
+        (p.wasteUnit == 'pcs' && p.wasteQtyMilli % 1000 != 0)) {
+      throw const PostingException('Pieces must be a whole number.');
     }
     if (p.staff.any((s) => s.wagePaise < 0)) {
       throw const PostingException('Wages cannot be negative.');

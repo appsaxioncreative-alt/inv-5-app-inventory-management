@@ -1,5 +1,3 @@
-
-import '../../business/domain/business.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,8 +8,12 @@ import '../../../core/utils/error_message.dart';
 import '../../../core/utils/money.dart';
 import '../../../core/utils/posting_guard.dart';
 import '../../../core/utils/quantity.dart';
+
 import '../../auth/data/auth_repository.dart';
 import '../../business/data/business_repository.dart';
+import '../../business/domain/business.dart';
+import '../../customers/data/customer_repository.dart';
+import '../../customers/domain/customer.dart';
 import '../../items/data/item_repository.dart';
 import '../../items/domain/item.dart';
 import '../../purchases/domain/purchase.dart' show PaymentMode;
@@ -20,16 +22,21 @@ import '../../stock/data/stock_repository.dart';
 import '../../stock/presentation/batch_picker_dialog.dart';
 import '../data/sale_repository.dart';
 import '../domain/sale.dart';
+import 'previous_due_box.dart';
+import 'sale_line_dialog.dart';
 import 'sales_ui.dart';
 
-// New bill (channel "sale") or quick delivery sheet (channel "delivery").
 class SaleFormScreen extends ConsumerStatefulWidget {
-  const SaleFormScreen({super.key, this.channel = SaleChannel.sale});
+  const SaleFormScreen({
+    super.key,
+    this.channel = SaleChannel.sale,
+  });
 
   final String channel;
 
   @override
-  ConsumerState<SaleFormScreen> createState() => _SaleFormScreenState();
+  ConsumerState<SaleFormScreen> createState() =>
+      _SaleFormScreenState();
 }
 
 class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
@@ -39,44 +46,98 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
   final _notes = TextEditingController();
   final _gstin = TextEditingController();
   final _state = TextEditingController();
+  final _businessName = TextEditingController();
+  final _email = TextEditingController();
+  final _address = TextEditingController();
 
-  String get _gstinText => _gstin.text.trim().toUpperCase();
+  Customer? _selectedCustomer;
+
+  /// Customer whose old due is being collected with this bill.
+  String? _payDueFor;
+
+  /// Old due added to this bill (0 when "Pay now" is off).
+  int get _collectPaise {
+    final id = _selectedCustomer?.id;
+
+    if (_isDelivery || id == null || _payDueFor != id) return 0;
+
+    return ref.read(customerDueProvider(id)).valueOrNull ?? 0;
+  }
+
+  String get _gstinText =>
+      _gstin.text.trim().toUpperCase();
 
   String get _homeState =>
       ref.read(activeBusinessProvider).valueOrNull?.stateCode ?? '';
 
   bool get _autoState =>
-      isValidGstinFormat(_gstinText) && _homeState.isNotEmpty;
+      isValidGstinFormat(_gstinText) &&
+          _homeState.isNotEmpty;
 
   bool get _otherState =>
-      _autoState ? !_gstinText.startsWith(_homeState) : _interState;
+      _autoState
+          ? !_gstinText.startsWith(_homeState)
+          : _interState;
 
   DateTime _date = DateTime.now();
   bool _isGst = false;
   bool _interState = false;
   String _mode = PaymentMode.cash;
+
   final List<SaleLine> _lines = [];
+
   bool _busy = false;
   String? _error;
 
-  bool get _isDelivery => widget.channel == SaleChannel.delivery;
+  bool get _isDelivery =>
+      widget.channel == SaleChannel.delivery;
 
   @override
   void dispose() {
-    for (final c in [
-      _customer,
-      _phone,
-      _paid,
-      _notes,
-      _gstin,
-      _state,
-    ]) {
-      c.dispose();
-    }
+    _customer.dispose();
+    _phone.dispose();
+    _paid.dispose();
+    _notes.dispose();
+    _gstin.dispose();
+    _state.dispose();
+    _businessName.dispose();
+    _email.dispose();
+    _address.dispose();
+
     super.dispose();
   }
 
-  Sale _current() {
+  void _selectCustomer(Customer customer) {
+    setState(() {
+      _selectedCustomer = customer;
+
+      _customer.text = customer.name;
+      _businessName.text = customer.businessName;
+      _phone.text = customer.phone;
+      _gstin.text = customer.gstNo;
+      _email.text = customer.email;
+      _address.text = customer.address;
+
+      _interState = customer.gstNo.length == 15 &&
+          _homeState.isNotEmpty &&
+          !customer.gstNo.startsWith(_homeState);
+    });
+  }
+
+  void _clearCustomer() {
+    setState(() {
+      _selectedCustomer = null;
+      _customer.clear();
+      _businessName.clear();
+      _phone.clear();
+      _gstin.clear();
+      _email.clear();
+      _address.clear();
+      _interState = false;
+    });
+  }
+
+  Sale _current({String? customerId}) {
     final grandPreview = SaleCalc.build(
       channel: widget.channel,
       customerName: '',
@@ -90,18 +151,24 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
 
     final typedPaid = Money.parseToPaise(_paid.text);
 
-    // Delivery and cash/bank bills default to "received in full".
     final inFull = _isDelivery ||
-        (_mode != PaymentMode.credit && _paid.text.trim().isEmpty);
+        (_mode != PaymentMode.credit &&
+            _paid.text.trim().isEmpty);
+
+    final collect = _collectPaise;
+    final received = inFull
+        ? grandPreview + collect
+        : (typedPaid ?? 0);
+    final forBill =
+    received > grandPreview ? grandPreview : received;
+    final extra = received - forBill;
 
     return SaleCalc.build(
       channel: widget.channel,
       customerName: _customer.text.trim(),
       customerPhone: _phone.text.trim(),
-      date: _date,
-      isGst: _isGst && !_isDelivery,
-      interState: _otherState,
-      customerGstin: _isGst && !_isDelivery ? _gstinText : '',
+      customerGstin:
+      _isGst && !_isDelivery ? _gstinText : '',
       placeOfSupply: !_isGst || _isDelivery
           ? ''
           : _autoState
@@ -109,9 +176,18 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
           : _otherState
           ? _state.text.trim()
           : _homeState,
+      customerId: customerId,
+      customerBusinessName: _businessName.text.trim(),
+      customerEmail: _email.text.trim(),
+      customerAddress: _address.text.trim(),
+      date: _date,
+      isGst: _isGst && !_isDelivery,
+      interState: _otherState,
       lines: _lines,
-      paidPaise: inFull ? grandPreview : (typedPaid ?? 0),
-      paymentMode: _isDelivery ? PaymentMode.cash : _mode,
+      paidPaise: forBill,
+      oldDuePaidPaise: extra > collect ? collect : extra,
+      paymentMode:
+      _isDelivery ? PaymentMode.cash : _mode,
       notes: _notes.text.trim(),
     );
   }
@@ -121,13 +197,15 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
       List<StockBatch> batches,
       ) async {
     final stock = ref.read(itemStockProvider);
+
     final reserved = reservedOf([
-      for (final l in _lines) l.allocations,
+      for (final line in _lines)
+        line.allocations,
     ]);
 
     final line = await showDialog<SaleLine>(
       context: context,
-      builder: (_) => _SaleLineDialog(
+      builder: (_) => SaleLineDialog(
         items: items,
         stock: stock,
         batches: batches,
@@ -137,13 +215,16 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
     );
 
     if (line != null && mounted) {
-      setState(() => _lines.add(line));
+      setState(() {
+        _lines.add(line);
+      });
     }
   }
 
   Future<void> _post() async {
     final bid = ref.read(businessIdProvider);
-    final user = ref.read(authRepositoryProvider).currentUser;
+    final user =
+        ref.read(authRepositoryProvider).currentUser;
 
     if (bid == null || user == null) return;
 
@@ -155,71 +236,320 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
     try {
       requireOnline(ref);
 
+      // Check the payment before anything is saved.
+      if (!_isDelivery) {
+        final typed = _paid.text.trim();
+
+        if (typed.isNotEmpty &&
+            Money.parseToPaise(typed) == null) {
+          throw const PostingException(
+            'Enter a valid amount received.',
+          );
+        }
+
+        final bill = _current();
+
+        if ((Money.parseToPaise(typed) ?? 0) >
+            bill.grandTotalPaise + _collectPaise) {
+          throw const PostingException(
+            'Amount received is more than the amount payable.',
+          );
+        }
+
+        if (bill.duePaise > 0 &&
+            _customer.text.trim().isEmpty) {
+          throw const PostingException(
+            'Enter the customer name for an unpaid amount.',
+          );
+        }
+      }
+
       if (_isGst && !_isDelivery) {
         if (_gstinText.isNotEmpty &&
             !isValidGstinFormat(_gstinText)) {
-          throw const PostingException('Check the customer GSTIN.');
+          throw const PostingException(
+            'Check the customer GSTIN.',
+          );
         }
 
         if (_otherState &&
             !_autoState &&
-            !RegExp(r'^[0-9]{2}$').hasMatch(_state.text.trim())) {
+            !RegExp(r'^[0-9]{2}$')
+                .hasMatch(_state.text.trim())) {
           throw const PostingException(
             'Enter the 2-digit state code.',
           );
         }
       }
 
+      // Save or find the customer in the shared collection.
+      String? customerId;
+
+      final customerName = _customer.text.trim();
+
+      if (customerName.isNotEmpty) {
+        final customer = Customer(
+          id: _selectedCustomer?.id,
+          name: customerName,
+          businessName: _businessName.text.trim(),
+          phone: _phone.text.trim(),
+          gstNo: _isGst && !_isDelivery
+              ? _gstinText
+              : '',
+          email: _email.text.trim(),
+          address: _address.text.trim(),
+        );
+
+        customerId = await ref
+            .read(customerRepositoryProvider)
+            .saveOrFind(customer, user.uid);
+      }
+
+      final sale = _current(
+        customerId: customerId,
+      );
+
       await ref.read(saleRepositoryProvider).post(
         bid,
-        _current(),
+        sale,
         user.uid,
       );
 
-      if (mounted) context.pop();
+      if (mounted) {
+        context.pop();
+      }
     } catch (e) {
       if (mounted) {
-        setState(() => _error = errorMessage(e));
+        setState(() {
+          _error = errorMessage(e);
+        });
       }
     } finally {
       if (mounted) {
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+        });
       }
     }
+  }
+
+  Widget _customerSelector(
+      List<Customer> customers,
+      ) {
+    return Autocomplete<Customer>(
+      displayStringForOption: (customer) =>
+      customer.name,
+      optionsBuilder: (value) {
+        final query =
+        value.text.trim().toLowerCase();
+
+        if (query.isEmpty) {
+          return customers;
+        }
+
+        return customers.where((customer) {
+          return customer.name
+              .toLowerCase()
+              .contains(query) ||
+              customer.businessName
+                  .toLowerCase()
+                  .contains(query) ||
+              customer.phone
+                  .toLowerCase()
+                  .contains(query) ||
+              customer.gstNo
+                  .toLowerCase()
+                  .contains(query);
+        });
+      },
+      onSelected: _selectCustomer,
+      fieldViewBuilder: (
+          context,
+          controller,
+          focusNode,
+          onFieldSubmitted,
+          ) {
+        // Keep the page's sale controller synchronized
+        // with the Autocomplete field.
+        if (controller.text != _customer.text &&
+            _selectedCustomer != null) {
+          controller.text = _customer.text;
+        }
+
+        return TextField(
+          controller: controller,
+          focusNode: focusNode,
+          textCapitalization: TextCapitalization.words,
+          decoration: InputDecoration(
+            labelText: 'Search or enter customer name',
+            prefixIcon: const Icon(
+              Icons.person_search_outlined,
+            ),
+            suffixIcon: IconButton(
+              tooltip: 'Clear customer',
+              onPressed: () {
+                controller.clear();
+                _clearCustomer();
+              },
+              icon: const Icon(Icons.close),
+            ),
+          ),
+          onChanged: (value) {
+            _customer.text = value;
+
+            if (_selectedCustomer != null &&
+                value != _selectedCustomer!.name) {
+              setState(() {
+                _selectedCustomer = null;
+              });
+            }
+          },
+        );
+      },
+      optionsViewBuilder: (
+          context,
+          onSelected,
+          options,
+          ) {
+        return Align(
+          alignment: Alignment.topLeft,
+          child: Material(
+            elevation: 5,
+            borderRadius: BorderRadius.circular(12),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxHeight: 260,
+                maxWidth: 450,
+              ),
+              child: ListView(
+                padding: EdgeInsets.zero,
+                shrinkWrap: true,
+                children: [
+                  for (final customer in options)
+                    ListTile(
+                      leading: const CircleAvatar(
+                        child: Icon(Icons.person_outline),
+                      ),
+                      title: Text(customer.name),
+                      subtitle: Text(
+                        [
+                          if (customer.businessName.isNotEmpty)
+                            customer.businessName,
+                          if (customer.phone.isNotEmpty)
+                            customer.phone,
+                          if (customer.gstNo.isNotEmpty)
+                            customer.gstNo,
+                        ].join(' • '),
+                      ),
+                      onTap: () => onSelected(customer),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _customerFields() {
+    return Column(
+      children: [
+        TextField(
+          controller: _businessName,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(
+            labelText: 'Business name (optional)',
+            prefixIcon: Icon(Icons.business_outlined),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _phone,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(
+            labelText: 'Phone number',
+            prefixIcon: Icon(Icons.phone_outlined),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _email,
+          keyboardType: TextInputType.emailAddress,
+          decoration: const InputDecoration(
+            labelText: 'Email (optional)',
+            prefixIcon: Icon(Icons.email_outlined),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _address,
+          maxLines: 2,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            labelText: 'Address (optional)',
+            prefixIcon: Icon(Icons.location_on_outlined),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final items = (ref.watch(itemsProvider).valueOrNull ??
         const <Item>[])
-        .where((i) => i.kind == ItemKind.finished && i.active)
+        .where(
+          (item) =>
+      item.kind == ItemKind.finished &&
+          item.active,
+    )
         .toList();
 
     final batches =
         ref.watch(stockBatchesProvider).valueOrNull ??
             const <StockBatch>[];
 
+    final savedCustomers =
+        ref.watch(customersProvider).valueOrNull ??
+            const <Customer>[];
+
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final s = _current();
 
-    // Read the saved UPI ID from the existing business provider.
-    final upiId = ref.watch(businessUpiIdProvider).valueOrNull;
+    final s = _current(
+      customerId: _selectedCustomer?.id,
+    );
+
+    // Dues of the selected customer.
+    final selectedId = _selectedCustomer?.id;
+    final previousDue = selectedId == null
+        ? 0
+        : ref.watch(customerDueProvider(selectedId)).valueOrNull ?? 0;
+
+    final payable = s.grandTotalPaise + _collectPaise;
+    final received = s.paidPaise + s.oldDuePaidPaise;
+
+    // The QR asks for the amount being paid now.
+    final qrPaise = received > 0 ? received : payable;
+
+    final upiId =
+        ref.watch(businessUpiIdProvider).valueOrNull;
+
     final business =
         ref.watch(activeBusinessProvider).valueOrNull;
 
-    // Generate a dynamic UPI payment QR using the final bill amount.
     final upiQrData =
-    (upiId != null && upiId.trim().isNotEmpty &&
-        s.grandTotalPaise > 0)
+    (upiId != null &&
+        upiId.trim().isNotEmpty &&
+        qrPaise > 0)
         ? Uri(
       scheme: 'upi',
       host: 'pay',
       queryParameters: {
         'pa': upiId.trim(),
         'pn': business?.name ?? 'Business',
-        'am': (s.grandTotalPaise / 100)
-            .toStringAsFixed(2),
+        'am': (qrPaise / 100).toStringAsFixed(2),
         'cu': 'INR',
       },
     ).toString()
@@ -227,39 +557,47 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isDelivery ? 'New delivery' : 'New bill'),
+        title: Text(
+          _isDelivery ? 'New delivery' : 'New bill',
+        ),
       ),
       body: SafeArea(
         bottom: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          padding: const EdgeInsets.fromLTRB(
+            16,
+            8,
+            16,
+            16,
+          ),
           children: [
             SalePanel(
-              title: _isDelivery ? 'Delivery details' : 'Customer',
+              title: _isDelivery
+                  ? 'Delivery details'
+                  : 'Customer',
               icon: _isDelivery
                   ? Icons.local_shipping_outlined
                   : Icons.person_outline,
               children: [
-                TextField(
-                  controller: _customer,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: InputDecoration(
-                    labelText: _isDelivery
-                        ? 'Delivered to / route (optional)'
-                        : 'Customer name (optional)',
+                _customerSelector(savedCustomers),
+
+                if (selectedId != null && !_isDelivery)
+                  PreviousDueBox(
+                    customerId: selectedId,
+                    payNow: _payDueFor == selectedId,
+                    onChanged: (value) {
+                      setState(() {
+                        _payDueFor = value ? selectedId : null;
+                      });
+                    },
                   ),
-                ),
-                if (!_isDelivery) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _phone,
-                    keyboardType: TextInputType.phone,
-                    decoration: const InputDecoration(
-                      labelText: 'Phone (optional)',
-                    ),
-                  ),
-                ],
+
                 const SizedBox(height: 12),
+
+                _customerFields(),
+
+                const SizedBox(height: 12),
+
                 OutlinedButton.icon(
                   icon: const Icon(
                     Icons.calendar_today,
@@ -271,15 +609,19 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                       context: context,
                       initialDate: _date,
                       firstDate: DateTime(2000),
-                      lastDate:
-                      DateTime.now().add(const Duration(days: 1)),
+                      lastDate: DateTime.now().add(
+                        const Duration(days: 1),
+                      ),
                     );
 
                     if (picked != null) {
-                      setState(() => _date = picked);
+                      setState(() {
+                        _date = picked;
+                      });
                     }
                   },
                 ),
+
                 if (!_isDelivery) ...[
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -288,20 +630,30 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                       'Adds GST at each item\'s rate',
                     ),
                     value: _isGst,
-                    onChanged: (v) =>
-                        setState(() => _isGst = v),
+                    onChanged: (value) {
+                      setState(() {
+                        _isGst = value;
+                      });
+                    },
                   ),
+
                   if (_isGst)
                     TextField(
                       controller: _gstin,
                       textCapitalization:
                       TextCapitalization.characters,
-                      onChanged: (_) => setState(() {}),
+                      onChanged: (_) {
+                        setState(() {});
+                      },
                       decoration: const InputDecoration(
-                        labelText: 'Customer GSTIN (blank for B2C)',
+                        labelText:
+                        'Customer GSTIN (blank for B2C)',
                       ),
                     ),
-                  if (_isGst && _otherState && !_autoState)
+
+                  if (_isGst &&
+                      _otherState &&
+                      !_autoState)
                     TextField(
                       controller: _state,
                       keyboardType: TextInputType.number,
@@ -310,6 +662,7 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                         'Customer state code (2 digits)',
                       ),
                     ),
+
                   if (_isGst)
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -324,12 +677,16 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                       value: _otherState,
                       onChanged: _autoState
                           ? null
-                          : (v) =>
-                          setState(() => _interState = v),
+                          : (value) {
+                        setState(() {
+                          _interState = value;
+                        });
+                      },
                     ),
                 ],
               ],
             ),
+
             SalePanel(
               title: 'Items',
               icon: Icons.shopping_bag_outlined,
@@ -338,6 +695,7 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                   const Text(
                     'Add a finished product first (More > Items).',
                   ),
+
                 for (var i = 0; i < _lines.length; i++) ...[
                   Row(
                     children: [
@@ -370,13 +728,17 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                       IconButton(
                         tooltip: 'Remove item',
                         icon: const Icon(Icons.close),
-                        onPressed: () =>
-                            setState(() => _lines.removeAt(i)),
+                        onPressed: () {
+                          setState(() {
+                            _lines.removeAt(i);
+                          });
+                        },
                       ),
                     ],
                   ),
                   const Divider(height: 20),
                 ],
+
                 FilledButton.tonalIcon(
                   onPressed: items.isEmpty
                       ? null
@@ -386,6 +748,7 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                 ),
               ],
             ),
+
             if (!_isDelivery)
               SalePanel(
                 title: 'Payment',
@@ -412,46 +775,82 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                         ),
                       ),
                     ],
-                    onChanged: (v) => setState(
-                          () => _mode = v ?? PaymentMode.cash,
-                    ),
+                    onChanged: (value) {
+                      setState(() {
+                        _mode = value ?? PaymentMode.cash;
+                      });
+                    },
                   ),
+
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: _paid,
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (_) {
+                      setState(() {});
+                    },
                     keyboardType:
                     const TextInputType.numberWithOptions(
                       decimal: true,
                     ),
                     decoration: InputDecoration(
-                      labelText: _mode == PaymentMode.credit
+                      labelText:
+                      _mode == PaymentMode.credit
                           ? 'Advance received now (optional)'
                           : 'Amount received now',
-                      helperText: _mode == PaymentMode.credit
+                      helperText:
+                      _mode == PaymentMode.credit
                           ? null
-                          : 'Leave empty to receive the full ${Money.format(s.grandTotalPaise)}',
+                          : 'Leave empty to receive the full '
+                          '${Money.format(payable)}',
                       prefixText: '₹ ',
                     ),
                   ),
                 ],
               ),
+
             SalePanel(
               title: 'Summary',
               icon: Icons.receipt_long_outlined,
               children: [
-                AmountRow('Sales (before GST)', s.subtotalPaise),
+                AmountRow(
+                  'Sales (before GST)',
+                  s.subtotalPaise,
+                ),
+
                 if (s.cgstPaise != 0)
                   AmountRow('CGST', s.cgstPaise),
+
                 if (s.sgstPaise != 0)
                   AmountRow('SGST', s.sgstPaise),
+
                 if (s.igstPaise != 0)
                   AmountRow('IGST', s.igstPaise),
+
                 if (s.roundOffPaise != 0)
                   AmountRow('Round off', s.roundOffPaise),
+
+                if (_collectPaise > 0) ...[
+                  AmountRow('This bill', s.grandTotalPaise),
+                  AmountRow('Previous due added', _collectPaise),
+                  AmountRow('Total payable', payable),
+                ],
+
+                if (previousDue - s.oldDuePaidPaise + s.duePaise > 0)
+                  AmountRow(
+                    'Balance after this bill',
+                    previousDue - s.oldDuePaidPaise + s.duePaise,
+                  ),
+
                 const Divider(),
-                AmountRow('Cost of goods', s.costPaise),
+
+                AmountRow(
+                  'Cost of goods',
+                  s.costPaise,
+                ),
+
                 const SizedBox(height: 12),
+
                 TextField(
                   controller: _notes,
                   maxLines: 2,
@@ -465,7 +864,6 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
         ),
       ),
 
-      // QR code and total remain visible at the bottom.
       bottomNavigationBar: Material(
         color: scheme.surfaceContainer,
         borderRadius: const BorderRadius.vertical(
@@ -474,10 +872,16 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
         child: SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
+            padding: const EdgeInsets.fromLTRB(
+              20,
+              14,
+              20,
+              12,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              crossAxisAlignment:
+              CrossAxisAlignment.stretch,
               children: [
                 if (upiQrData != null) ...[
                   Center(
@@ -486,7 +890,8 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                         Text(
                           'Scan to pay',
                           style:
-                          theme.textTheme.titleMedium?.copyWith(
+                          theme.textTheme.titleMedium
+                              ?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -508,9 +913,10 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          Money.format(s.grandTotalPaise),
+                          Money.format(qrPaise),
                           style:
-                          theme.textTheme.titleMedium?.copyWith(
+                          theme.textTheme.titleMedium
+                              ?.copyWith(
                             fontWeight: FontWeight.w800,
                           ),
                         ),
@@ -527,33 +933,44 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
                   ),
                   const SizedBox(height: 10),
                 ],
+
                 if (_error != null) ...[
                   Text(
                     _error!,
-                    style: TextStyle(color: scheme.error),
+                    style: TextStyle(
+                      color: scheme.error,
+                    ),
                   ),
                   const SizedBox(height: 8),
                 ],
+
                 Row(
                   children: [
-                    ProfitPill(paise: s.profitPaise),
+                    ProfitPill(
+                      paise: s.profitPaise,
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        Money.format(s.grandTotalPaise),
+                        Money.format(payable),
                         textAlign: TextAlign.end,
                         style:
-                        theme.textTheme.headlineSmall?.copyWith(
+                        theme.textTheme.headlineSmall
+                            ?.copyWith(
                           fontWeight: FontWeight.w800,
                         ),
                       ),
                     ),
                   ],
                 ),
+
                 const SizedBox(height: 10),
+
                 FilledButton(
                   onPressed:
-                  (_busy || _lines.isEmpty) ? null : _post,
+                  (_busy || _lines.isEmpty)
+                      ? null
+                      : _post,
                   child: _busy
                       ? const SizedBox(
                     height: 20,
@@ -573,325 +990,6 @@ class _SaleFormScreenState extends ConsumerState<SaleFormScreen> {
           ),
         ),
       ),
-    );
-  }
-}
-
-// Dialog to add one sale line: item, quantity, price and (optionally) batches.
-class _SaleLineDialog extends StatefulWidget {
-  const _SaleLineDialog({
-    required this.items,
-    required this.stock,
-    required this.batches,
-    required this.reserved,
-    required this.showGst,
-  });
-
-  final List<Item> items;
-  final List<ItemStock> stock;
-  final List<StockBatch> batches;
-  final Map<String, int> reserved;
-  final bool showGst;
-
-  @override
-  State<_SaleLineDialog> createState() => _SaleLineDialogState();
-}
-
-class _SaleLineDialogState extends State<_SaleLineDialog> {
-  final _formKey = GlobalKey<FormState>();
-  final _qty = TextEditingController();
-  final _price = TextEditingController();
-  final _discount = TextEditingController();
-
-  String? _itemId;
-  int _gst = 0;
-  Map<String, int>? _manual;
-
-  Item? get _item =>
-      widget.items.where((i) => i.id == _itemId).firstOrNull;
-
-  int _available(String itemId) => widget.batches
-      .where((b) => b.itemId == itemId)
-      .fold(
-    0,
-        (s, b) =>
-    s +
-        b.remainingQtyMilli -
-        (widget.reserved[b.id] ?? 0),
-  );
-
-  @override
-  void dispose() {
-    _qty.dispose();
-    _price.dispose();
-    _discount.dispose();
-    super.dispose();
-  }
-
-  Future<void> _chooseBatches() async {
-    final item = _item;
-    final q = Quantity.parseToMilli(_qty.text);
-
-    if (item == null || q == null || q <= 0) {
-      _snack('Choose the item and quantity first.');
-      return;
-    }
-
-    final picked = await showBatchPicker(
-      context,
-      itemName: item.name,
-      unit: item.unit,
-      batches: widget.batches
-          .where((b) => b.itemId == item.id)
-          .toList(),
-      requiredMilli: q,
-      reserved: widget.reserved,
-      initial: _manual,
-    );
-
-    if (picked != null && mounted) {
-      setState(() => _manual = picked);
-    }
-  }
-
-  void _add() {
-    if (!_formKey.currentState!.validate()) return;
-
-    final item = _item!;
-    final qty = Quantity.parseToMilli(_qty.text)!;
-    final price = Money.parseToPaise(_price.text)!;
-    final discount = Money.parseToPaise(_discount.text) ?? 0;
-
-    if (discount > Quantity.lineAmount(qty, price)) {
-      _snack('Discount cannot be more than the line amount.');
-      return;
-    }
-
-    final batches =
-    widget.batches.where((b) => b.itemId == item.id).toList();
-
-    try {
-      final allocations = _manual != null
-          ? allocateManual(
-        batches,
-        _manual!,
-        qty,
-        reserved: widget.reserved,
-        itemName: item.name,
-      )
-          : allocateFifo(
-        batches,
-        qty,
-        reserved: widget.reserved,
-        itemName: item.name,
-      );
-
-      Navigator.pop(
-        context,
-        SaleLine(
-          itemId: item.id!,
-          itemName: item.name,
-          unit: item.unit,
-          hsnCode: item.hsnCode,
-          qtyMilli: qty,
-          unitPricePaise: price,
-          discountPaise: discount,
-          gstRateBp: item.taxType == 'taxable' ? _gst : 0,
-          taxType: item.taxType,
-          allocations: allocations,
-        ),
-      );
-    } on PostingException catch (e) {
-      _snack(e.message);
-    }
-  }
-
-  void _snack(String m) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(m)),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final item = _item;
-
-    final inStock = widget.stock
-        .where((s) => s.qtyMilli > 0)
-        .map((s) => s.itemId)
-        .toSet();
-
-    final sellable = widget.items
-        .where((i) => inStock.contains(i.id))
-        .toList();
-
-    return AlertDialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-      ),
-      title: const Text('Add item'),
-      content: SingleChildScrollView(
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: _itemId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Finished product',
-                ),
-                items: [
-                  for (final i in sellable)
-                    DropdownMenuItem(
-                      value: i.id,
-                      child: Text(i.name),
-                    ),
-                ],
-                validator: (v) =>
-                v == null ? 'Select an item' : null,
-                onChanged: (v) => setState(() {
-                  _itemId = v;
-                  _manual = null;
-
-                  final it = _item;
-                  _gst = it?.gstRateBp ?? 0;
-
-                  _price.text =
-                  (it == null || it.sellingPricePaise == 0)
-                      ? ''
-                      : Money.format(
-                    it.sellingPricePaise,
-                    symbol: false,
-                  );
-                }),
-              ),
-              if (sellable.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text(
-                    'No finished goods in stock. Produce something first.',
-                  ),
-                ),
-              if (item != null)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      'In stock: ${Quantity.format(_available(item.id!))} ${item.unit}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _qty,
-                onChanged: (_) => setState(() => _manual = null),
-                keyboardType:
-                const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: InputDecoration(
-                  labelText: 'Quantity',
-                  suffixText: item?.unit,
-                ),
-                validator: (v) {
-                  final q = Quantity.parseToMilli(v ?? '');
-
-                  if (q == null || q <= 0) {
-                    return 'Enter a quantity (max 3 decimals)';
-                  }
-
-                  if (item != null && q > _available(item.id!)) {
-                    return 'Not enough stock';
-                  }
-
-                  return null;
-                },
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _price,
-                keyboardType:
-                const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: InputDecoration(
-                  labelText: 'Selling price',
-                  prefixText: '₹ ',
-                  suffixText:
-                  item == null ? null : 'per ${item.unit}',
-                ),
-                validator: (v) =>
-                Money.parseToPaise(v ?? '') == null
-                    ? 'Enter a valid price'
-                    : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _discount,
-                keyboardType:
-                const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Discount on this line (optional)',
-                  prefixText: '₹ ',
-                ),
-                validator: (v) =>
-                (v == null ||
-                    v.trim().isEmpty ||
-                    Money.parseToPaise(v) != null)
-                    ? null
-                    : 'Enter a valid amount',
-              ),
-              if (widget.showGst) ...[
-                const SizedBox(height: 12),
-                DropdownButtonFormField<int>(
-                  key: ValueKey(_gst),
-                  initialValue: _gst,
-                  decoration: const InputDecoration(
-                    labelText: 'GST rate',
-                  ),
-                  items: [
-                    for (final bp in gstSlabsBp)
-                      DropdownMenuItem(
-                        value: bp,
-                        child: Text(gstRateLabel(bp)),
-                      ),
-                  ],
-                  onChanged: (v) =>
-                      setState(() => _gst = v ?? 0),
-                ),
-              ],
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton(
-                  onPressed: _chooseBatches,
-                  child: Text(
-                    _manual == null
-                        ? 'Batches: oldest first'
-                        : 'Batches: custom (${_manual!.length})',
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _add,
-          child: const Text('Add'),
-        ),
-      ],
     );
   }
 }

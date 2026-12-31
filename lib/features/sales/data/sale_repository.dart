@@ -162,6 +162,20 @@ final salesProvider = StreamProvider<List<Sale>>((ref) {
   return ref.watch(saleRepositoryProvider).watchAll(bid);
 });
 
+/// Unpaid amount across a customer's posted (not cancelled) bills,
+/// less any old due collected on later bills.
+final customerDueProvider =
+Provider.family<AsyncValue<int>, String>((ref, customerId) {
+  return ref.watch(salesProvider).whenData(
+        (sales) => sales
+        .where((s) => s.isPosted && s.customerId == customerId)
+        .fold<int>(
+      0,
+          (sum, s) => sum + s.duePaise - s.oldDuePaidPaise,
+    ),
+  ).whenData((due) => due > 0 ? due : 0);
+});
+
 final saleProvider = StreamProvider.family<Sale?, String>((ref, id) {
   final bid = ref.watch(businessIdProvider);
   if (bid == null) return Stream.value(null);

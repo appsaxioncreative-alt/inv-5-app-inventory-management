@@ -10,13 +10,27 @@ import '../../auth/data/auth_repository.dart';
 import '../../business/data/business_repository.dart';
 import '../../business/domain/permissions.dart';
 import '../../items/domain/item.dart';
+import '../data/sale_invoice_pdf.dart';
 import '../data/sale_repository.dart';
+import '../domain/sale.dart';
 import 'sales_ui.dart';
 
 class SaleDetailScreen extends ConsumerWidget {
   const SaleDetailScreen({super.key, required this.saleId});
   final String saleId;
+  Future<void> _shareInvoice(BuildContext context, Sale sale) async {
+    try {
+      await SaleInvoicePdf.share(sale);
+    } catch (e) {
+      if (!context.mounted) return;
 
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to generate invoice: ${errorMessage(e)}'),
+        ),
+      );
+    }
+  }
   Future<void> _cancel(BuildContext context, WidgetRef ref) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -177,7 +191,15 @@ class SaleDetailScreen extends ConsumerWidget {
           ),
           if (s.notes.isNotEmpty)
             SalePanel(title: 'Notes', children: [Text(s.notes)]),
-          const SizedBox(height: 8),
+          const SizedBox(height: 8),FilledButton.icon(
+            onPressed: () => _shareInvoice(context, s),
+            icon: const Icon(Icons.picture_as_pdf_outlined),
+            label: const Text('Share Tax Invoice PDF'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(double.infinity, 50),
+            ),
+          ),
+          const SizedBox(height: 10),
           if (s.isPosted && role.isAccountant)
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(foregroundColor: scheme.error),

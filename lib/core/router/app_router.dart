@@ -7,6 +7,7 @@ import '../../features/auth/presentation/login_screen.dart';
 import '../../features/auth/presentation/verify_email_screen.dart';
 import '../../features/business/data/business_repository.dart';
 import '../../features/business/presentation/business_setup_screen.dart';
+import '../../features/customers/presentation/customers_screen.dart';
 import '../../features/home/presentation/home_screen.dart';
 import '../../features/items/domain/item.dart';
 import '../../features/items/presentation/item_form_screen.dart';
@@ -111,6 +112,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(path: Routes.recipes, builder: (_, __) => const RecipesScreen()),
       GoRoute(path: Routes.workers, builder: (_, __) => const StaffListScreen()),
+      GoRoute(path: Routes.customers, builder: (_, __) => const CustomersScreen()),
       GoRoute(
         path: Routes.recipeForm,
         builder: (_, state) => RecipeFormScreen(recipe: state.extra as Recipe?),

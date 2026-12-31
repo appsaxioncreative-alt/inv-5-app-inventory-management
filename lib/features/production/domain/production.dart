@@ -3,6 +3,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../staff/domain/staff.dart';
 import '../../stock/data/stock_ops.dart';
 
+/// The only units allowed for stock output and waste.
+const productionUnits = ['kg', 'pcs'];
+
 /// One raw material used in a production run, with the exact batches taken.
 class ProductionInput {
   const ProductionInput({
@@ -69,6 +72,10 @@ class Production {
     required this.outputItemName,
     required this.outputUnit,
     required this.outputQtyMilli,
+    required this.outputKgMilli,
+    required this.outputPcsMilli,
+    this.wasteQtyMilli = 0,
+    this.wasteUnit = 'kg',
     this.staff = const [],
     this.finishedBatchId = '',
     this.notes = '',
@@ -87,7 +94,16 @@ class Production {
   final String outputItemId;
   final String outputItemName;
   final String outputUnit;
+  /// Stock quantity, in [outputUnit] (the kg or pieces figure below).
   final int outputQtyMilli;
+
+  /// The same output measured both ways, e.g. 10 kg and 40 pieces.
+  final int outputKgMilli;
+  final int outputPcsMilli;
+
+  /// Recorded only; waste is never added to stock.
+  final int wasteQtyMilli;
+  final String wasteUnit;
 
   /// Who worked, and the wage charged to this run.
   final List<ProductionStaff> staff;
@@ -128,6 +144,10 @@ class Production {
     'outputItemName': outputItemName,
     'outputUnit': outputUnit,
     'outputQtyMilli': outputQtyMilli,
+    'outputKgMilli': outputKgMilli,
+    'outputPcsMilli': outputPcsMilli,
+    'wasteQtyMilli': wasteQtyMilli,
+    'wasteUnit': wasteUnit,
     'staff': [for (final s in staff) s.toMap()],
     'materialCostPaise': materialCostPaise,
     'oilCostPaise': oilCostPaise,
@@ -154,6 +174,17 @@ class Production {
       outputItemName: d['outputItemName'] as String? ?? '',
       outputUnit: d['outputUnit'] as String? ?? '',
       outputQtyMilli: (d['outputQtyMilli'] as num?)?.toInt() ?? 0,
+      // Older records have only one figure, in their own unit.
+      outputKgMilli: (d['outputKgMilli'] as num?)?.toInt() ??
+          (d['outputUnit'] == 'kg'
+              ? (d['outputQtyMilli'] as num?)?.toInt() ?? 0
+              : 0),
+      outputPcsMilli: (d['outputPcsMilli'] as num?)?.toInt() ??
+          (d['outputUnit'] == 'pcs'
+              ? (d['outputQtyMilli'] as num?)?.toInt() ?? 0
+              : 0),
+      wasteQtyMilli: (d['wasteQtyMilli'] as num?)?.toInt() ?? 0,
+      wasteUnit: d['wasteUnit'] as String? ?? 'kg',
       staff: [
         for (final s in (d['staff'] as List? ?? const []))
           ProductionStaff.fromMap(Map<String, dynamic>.from(s as Map)),
